@@ -11,6 +11,7 @@ namespace tiny_lsm {
 // ************************ SkipListIterator ************************
 BaseIterator &SkipListIterator::operator++() {
   // TODO: Lab1.2 任务：实现SkipListIterator的++操作符
+  printf("SkipListIterator--operator++()\n");
   return *this;
 }
 
