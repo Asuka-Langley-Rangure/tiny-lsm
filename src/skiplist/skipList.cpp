@@ -59,7 +59,11 @@ int SkipList::random_level() {
   // ? - 确保层数分布为：第1层100%，第2层50%，第3层25%，以此类推
   // ? - 层数范围限制在[1, max_level]之间，避免浪费内存
   // TODO: Lab1.1 任务：插入时随机为这一次操作确定其最高连接的链表层数
-  return 0;
+  int level = 1;
+  while (dis_01(gen) && level < max_level){
+    level ++;
+  }
+  return level;
 }
 
 // 插入或更新键值对
@@ -71,6 +75,71 @@ void SkipList::put(const std::string &key, const std::string &value,
   // ? Hint: 你需要保证不同`Level`的步长从底层到高层逐渐增加
   // ? 你可能需要使用到`random_level`函数以确定层数, 其注释中为你提供一种思路
   // ? tranc_id 为事务id, 现在你不需要关注它, 直接将其传递到 SkipListNode 的构造函数中即可
+  std::vector<std::shared_ptr<SkipListNode>> update(max_level, nullptr);
+
+  int new_level = std::max(random_level(), current_level);
+  auto new_node = std::make_shared<SkipListNode>(key, value, new_level, tranc_id);
+
+  auto curr = head;
+
+  for(int i = current_level - 1; i >=0; i--){
+    while(curr ->forward_[i] != nullptr && curr ->forward_[i]->key_ < key){
+      curr = curr->forward_[i];
+    }
+    spdlog::trace("SkipList--put({}, {}, {}), level{} needs updating", key,
+                  value, tranc_id, i);
+                  update[i] = curr;
+  }
+  
+  //移动到最底层，这样最后一个小于key的节点的前方如果不存在一定是目标插入点
+  curr = curr->forward_[0];
+
+  //1. 如果key存在且tranc_id相同，则更新value
+  if (curr && curr->key_ == key && curr->tranc_id_ == tranc_id) {
+    // 若 key 存在且 tranc_id 相同，更新 value
+    size_bytes += value.size() - curr->value_.size();
+    curr->value_ = value;
+    curr->tranc_id_ = tranc_id;
+
+    spdlog::trace("SkipList--put({}, {}, {}), key and tranc_id_ is the same, "
+                  "only update value to {}",
+                  key, value, tranc_id, value);
+
+    return;
+  }
+
+  //如果key不存在，那么就新建一个节点
+  if(new_level > current_level){
+    for(int i = current_level; i < new_level; ++i){
+      update[i] = head;//新建层只存在头节点以及本节点
+    }
+  }
+
+  // 生成一个随机数，用于决定是否在每一层更新节点
+  int random_bits = dis_level(gen);
+
+  size_bytes += key.size() + value.size() + sizeof(uint64_t);
+
+  for(int i =0; i < new_level; i++){
+    bool need_update = false;
+    if(i == 0 || (new_level > current_level) || (random_bits & (1 << i))){
+      // 按照如下顺序判断是否进行更新
+      // 1. 第0层总是更新
+      // 2. 如果需要创建新的层级, 这个节点需要再之前所有的层级上都更新
+      // 3. 否则, 根据随机数的位数按照50%的概率更新
+      need_update = true;
+    }
+    if(need_update){
+      new_node->forward_[i] = update[i]->forward_[i];
+      if(new_node->forward_[i]){
+        new_node->forward_[i]->set_backward(i, new_node);
+      }
+      update[i] -> forward_[i] = new_node;
+      new_node->set_backward(i,update[i]);
+    }
+    else break;
+  }
+  current_level = new_level;
 }
 
 // 查找键值对
@@ -81,6 +150,20 @@ SkipListIterator SkipList::get(const std::string &key, uint64_t tranc_id) {
 
   // TODO: Lab1.1 任务：实现查找键值对,
   // TODO: 并且你后续需要额外实现SkipListIterator中的TODO部分(Lab1.2)
+  spdlog::trace("SkipList--get({}) called", key);
+
+  auto current = head;
+  // 从最高层开始查找
+  for (int i = current_level - 1; i >= 0; --i) {
+    while (current->forward_[i] && current->forward_[i]->key_ < key) {
+      current = current->forward_[i];
+    }
+  }
+  current = current->forward_[0];
+  if (current && current->key_ == key) {
+    return SkipListIterator{current};
+  }
+  spdlog::trace("SkipList--get({}): not found", key);
   return SkipListIterator{};
 }
 
@@ -89,6 +172,47 @@ SkipListIterator SkipList::get(const std::string &key, uint64_t tranc_id) {
 // ! 这里只是为了实现完整的 SkipList 不会真正被上层调用
 void SkipList::remove(const std::string &key) {
   // TODO: Lab1.1 任务：实现删除键值对
+  std::vector<std::shared_ptr<SkipListNode>> update(max_level, nullptr);
+
+  // std::unique_lock<std::shared_mutex> lock(rw_mutex);
+  auto current = head;
+
+  // 从最高层开始查找目标节点
+  for (int i = current->forward_.size() - 1; i >= 0; --i) {
+    while (current->forward_[i] && current->forward_[i]->key_ < key) {
+      current = current->forward_[i];
+    }
+    update[i] = current;
+  }
+
+  // 移动到最底层
+  current = current->forward_[0];
+
+  // 如果找到目标节点，执行删除操作
+  if (current && current->key_ == key) {
+    // 更新每一层的 forward 指针，跳过目标节点
+    for (int i = 0; i < current_level; ++i) {
+      if (update[i]->forward_[i] != current) {
+        break;
+      }
+      update[i]->forward_[i] = current->forward_[i];
+    }
+
+    // 更新 backward 指针
+    for (int i = 0; i < current->backward_.size() && i < current_level; ++i) {
+      if (current->forward_[i]) {
+        current->forward_[i]->set_backward(i, update[i]);
+      }
+    }
+
+    // 更新跳表的内存大小
+    size_bytes -= key.size() + current->value_.size() + sizeof(uint64_t);
+
+    // 如果删除的节点是最高层的节点，更新跳表的当前层级
+    while (current_level > 1 && head->forward_[current_level - 1] == nullptr) {
+      current_level--;
+    }
+  }
 }
 
 // 刷盘时可以直接遍历最底层链表
