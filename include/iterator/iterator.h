@@ -41,9 +41,9 @@ class SstIterator;
 struct SearchItem {
   std::string key_;
   std::string value_;
-  uint64_t tranc_id_;
-  int idx_;
-  int level_; // 来自sst的level
+  uint64_t tranc_id_;// 事务ID（用于事务隔离）
+  int idx_;// 来自哪个数据源（如 SSTable 索引）
+  int level_; // 来自sst的level,来自 SSTable 的层级（用于多层合并）
 
   SearchItem() = default;
   SearchItem(std::string k, std::string v, int i, int l, uint64_t tranc_id)
